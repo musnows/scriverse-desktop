@@ -62,7 +62,9 @@ describe("Desktop 远端工作区网页壳协议", () => {
 
   it("在线 API 只转发到精确 Server origin 并清除浏览器凭据", async () => {
     let handler: ((request: Request) => Response | Promise<Response>) | null = null;
-    const fetchImpl = vi.fn(async () => Response.json({ data: { status: "ok" } }));
+    const fetchImpl = vi.fn(async () => Response.json({ data: { status: "ok" } }, {
+      headers: { "Content-Encoding": "br", "Content-Length": "13", "Set-Cookie": "test=ignored" }
+    }));
     const unhandle = vi.fn();
     const electronSession = {
       fetch: fetchImpl,
@@ -74,13 +76,18 @@ describe("Desktop 远端工作区网页壳协议", () => {
     const dispose = registerBundledWorkspaceShell(electronSession, profile, publicRoot, "online");
     expect(handler).not.toBeNull();
     const response = await handler!(new Request(`${shellUrl}api/health`, {
-      headers: { Cookie: "browser=forbidden", Origin: shellUrl }
+      headers: { Cookie: "browser=forbidden", Origin: shellUrl, "Accept-Encoding": "identity" }
     }));
     expect(await response.json()).toEqual({ data: { status: "ok" } });
+    expect(response.headers.get("content-encoding")).toBeNull();
+    expect(response.headers.get("content-length")).toBeNull();
+    expect(response.headers.get("set-cookie")).toBeNull();
+    expect(response.headers.get("content-type")).toBe("application/json");
     expect(fetchImpl).toHaveBeenCalledOnce();
     const [target, init] = fetchImpl.mock.calls[0];
     expect(target).toBe("https://server.example/api/health");
     expect(new Headers(init?.headers).get("Cookie")).toBeNull();
+    expect(new Headers(init?.headers).get("Accept-Encoding")).toBeNull();
     expect(new Headers(init?.headers).get("Origin")).toBe("https://server.example");
     expect(init).toMatchObject({ method: "GET", redirect: "manual", bypassCustomProtocolHandlers: true });
     dispose();

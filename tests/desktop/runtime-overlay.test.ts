@@ -3,6 +3,19 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 
 describe("Desktop Web runtime overlay", () => {
+  it("预取和翻章都请求相邻章节，打开阅读预览时不等待全书目录", () => {
+    const asset = (name: string) => readFileSync(join(process.cwd(), "dist/public", name), "utf8");
+    const code = asset("app.js");
+    const opening = code.slice(code.indexOf("async function openReadingPreview("), code.indexOf("function closeReadingPreview("));
+    expect(opening).toContain("await loadReadingChapter(target.id");
+    expect(opening).not.toContain("ensureCompleteDirectory");
+    expect(asset("theme-init.js")).toContain("encodeURIComponent(routeChapterId)}?view=reader");
+    expect(code).toContain("encodeURIComponent(target.id)}?view=reader");
+    expect(code).toContain("chapter.navigation.map");
+    expect(asset("index.html")).toContain("desktop-reader-navigation-v1");
+    expect(asset("index.html")).toContain("20261220-desktop-reader-v2");
+  });
+
   it("仅在分卷展开或用户请求下一页时加载目录", () => {
     const code = readFileSync(join(process.cwd(), "dist/public/app.js"), "utf8");
     const selectWork = code.slice(code.indexOf("async function selectWork("), code.indexOf("async function loadVolumeChapters("));

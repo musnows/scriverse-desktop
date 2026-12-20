@@ -2516,3 +2516,15 @@ index 5346cbf..32c85d1 100644
    .welcome-view { padding: 28px var(--mobile-gutter); }
    .welcome-view h1 { font-size: clamp(30px, 9vw, 44px); }
    .welcome-grid { grid-template-columns: 1fr; margin-top: 34px; }
+diff --git a/app.js b/app.js
+--- a/app.js
++++ b/app.js
+@@ -1715,2 +1715,8 @@
+     app.use(createWorkAuthorizationMiddleware(auth, options.disableUserAuth));
++    // 仅压缩工作区 JSON，避免缓冲流式事件或附件。
++    app.use("/api", compression({
++        filter: (_request, response) => response.statusCode < 300
++            && !response.hasHeader("Content-Disposition")
++            && /^application\/json(?:;|$)/i.test(String(response.getHeader("Content-Type")))
++    }));
+     app.get("/api/cli/session", (request, response) => {

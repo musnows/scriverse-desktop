@@ -27,7 +27,7 @@ index 85a0c55..4b3fc95 100644
    throw new Error("当前浏览器不支持剪贴板写入");
  }
 diff --git a/public/app.js b/public/app.js
-index 0c8314b..5f3c925 100644
+index 4c452e91..02b21cbb 100644
 --- a/public/app.js
 +++ b/public/app.js
 @@ -40,6 +40,7 @@ import {
@@ -370,6 +370,15 @@ index 0c8314b..5f3c925 100644
  let platformAiProtocolOptions = [];
  
  const aiRequestManager = createAiRequestManager();
+@@ -331,7 +635,7 @@ let readingReturnRoute = null;
+ let readingPreviousFocus = null;
+ let readingPositionSaveTimer = null;
+ let readingResizeFrame = null;
+-const readingVolumeDirectoryConcurrency = 4;
++const volumeChapterPageSize = 20;
+
+ let timelineMultiSelectEnabled = false;
+ let timelineActiveTrackId = null;
 @@ -546,6 +850,14 @@ function applyWorkAccessMode() {
    $("#ai-scene-present").readOnly = aiReadOnly;
    $("#ai-scene-time").readOnly = aiReadOnly;
@@ -564,6 +573,18 @@ index 0c8314b..5f3c925 100644
  }
  
  async function persistAiRequestInterruption(request, interruption = null) {
+@@ -6193,6 +6532,11 @@ function updateAiMentionMenu() {
+     prompt.setAttribute("aria-expanded", "true");
+     return;
+   }
++  if (state.work && !hasCompleteDirectory() && !completeDirectoryRequest) {
++    void ensureCompleteDirectory().then((loaded) => {
++      if (loaded && aiMentionMatch) updateAiMentionMenu();
++    });
++  }
+   const chapters = state.work?.volumes.flatMap((volume) => volume.chapters.map((chapter) => ({
+     ...chapter,
+     volumeTitle: volume.title
 @@ -6494,20 +6833,14 @@ function clearChapterLineSelection() {
  }
  
@@ -723,7 +744,7 @@ index 0c8314b..5f3c925 100644
    const draft = chapterDraftSnapshot();
    if (!draft?.title) {
      setSaveState("标题不能为空", true);
-@@ -7817,14 +8202,13 @@ async function persistChapter({ automatic = false } = {}) {
+@@ -7839,47 +8229,47 @@ async function persistChapter({ automatic = false } = {}) {
      return null;
    }
    if (sameChapterSnapshot(draft, lastSavedChapterSnapshot)) {
@@ -742,15 +763,44 @@ index 0c8314b..5f3c925 100644
    if (!confirmed) {
      setSaveState("检测到同页协作，未保存", true);
      return null;
-@@ -7846,6 +8230,7 @@ async function persistChapter({ automatic = false } = {}) {
-     state.chapter = saved.chapter;
-     chapterContentReadyId = saved.chapter.id;
-     state.work = saved.work;
-+    $("#work-meta").textContent = `${state.work.title}${state.work.author ? ` · ${state.work.author}` : ""} · ${Number(state.work.wordCount ?? 0).toLocaleString("zh-CN")} 字`;
+   }
+   setSaveState(automatic ? "自动保存中" : "保存中", true);
+   const workId = state.work.id;
+-  const request = (async () => {
+-    const chapter = await api(`/api/chapters/${draft.chapterId}`, {
+-      method: "PATCH",
+-      body: { title: draft.title, content: draft.content, lineIds: draft.lineIds, source: automatic ? "auto" : "manual" }
+-    });
+-    const work = await api(`/api/works/${workId}`);
+-    return { chapter, work };
+-  })();
++  const request = api(`/api/chapters/${draft.chapterId}`, {
++    method: "PATCH",
++    body: { title: draft.title, content: draft.content, lineIds: draft.lineIds, source: automatic ? "auto" : "manual" }
++  });
+   chapterSaveInFlight = request;
+   try {
+     const saved = await request;
+-    if (state.work?.id !== workId || state.chapter?.id !== draft.chapterId) return saved.chapter;
+-    state.chapter = saved.chapter;
+-    chapterContentReadyId = saved.chapter.id;
+-    state.work = saved.work;
++    if (state.work?.id !== workId || state.chapter?.id !== draft.chapterId) return saved;
++    const previousCount = Number(state.chapter.wordCount ?? 0);
++    state.chapter = saved;
++    chapterContentReadyId = saved.id;
++    state.work.wordCount = Number(state.work.wordCount ?? 0) + Number(saved.wordCount ?? 0) - previousCount;
++    mergeChapterDirectoryEntry(saved);
++    $("#work-meta").textContent = `${state.work.title}${state.work.author ? ` · ${state.work.author}` : ""} · ${Number(state.work.wordCount).toLocaleString("zh-CN")} 字`;
      resetChapterDraftLineIds(state.chapter);
      lastSavedChapterSnapshot = draft;
      renderTree();
-@@ -7857,7 +8242,9 @@ async function persistChapter({ automatic = false } = {}) {
+     updateChapterStats();
+     try {
+-      await loadChapterAnnotationCounts(saved.chapter.id);
++      await loadChapterAnnotationCounts(saved.id);
+     } catch (error) {
+       toast("正文评论位置已更新，但评论数量刷新失败，请稍后重试", "error");
      }
      const currentDraft = chapterDraftSnapshot();
      if (sameChapterSnapshot(currentDraft, draft)) {
@@ -863,6 +913,14 @@ index 0c8314b..5f3c925 100644
  }
  
  function renderWritingProgress(progress) {
+@@ -9190,6 +9629,7 @@ async function refreshWorkAfterGlobalReplace(route, result) {
+     return {
+       ...volume,
+       chapterCount: resolveGlobalReplaceChapterCount(volume, previousVolume),
++      nextChapterPage: refreshPlan.proseChanged ? null : previousVolume?.nextChapterPage,
+       chapters: refreshPlan.proseChanged
+         ? []
+         : Array.isArray(previousVolume?.chapters)
 @@ -9542,6 +9978,10 @@ async function showPlatformUsage() {
  
  function renderShelf() {
@@ -906,7 +964,15 @@ index 0c8314b..5f3c925 100644
    state.characters = [];
    state.settings = [];
    state.races = [];
-@@ -9667,7 +10110,7 @@ async function selectWork(workId, preferredChapterId = null) {
+@@ -9660,6 +10107,7 @@ async function selectWork(workId, preferredChapterId = null) {
+   const discarding = state.work?.id !== workId && state.dirty;
+   if (discarding && !(await confirmDiscardChanges())) return false;
+   const selectionGeneration = ++workSelectionRequestGeneration;
++  workDirectoryRevision += 1;
+   invalidateAiConversationNavigation(state.work?.id === workId ? "已重新载入作品" : "已切换作品");
+   if (state.work?.id === workId) {
+     workScopedUiGeneration += 1;
+@@ -9689,12 +10137,11 @@ async function selectWork(workId, preferredChapterId = null) {
    if (!canReadModule(state.module)) state.module = firstReadableUiModule(state.work) ?? "editor";
    applyWorkAccessMode();
    void refreshChapterTitleFormat();
@@ -915,6 +981,114 @@ index 0c8314b..5f3c925 100644
    updateDocumentTitle(state.work);
    $("#work-meta").textContent = `${state.work.title}${state.work.author ? ` · ${state.work.author}` : ""} · ${Number(state.work.wordCount ?? 0).toLocaleString("zh-CN")} 字`;
    $("#top-search-button").disabled = !canReadAggregateContent();
+   renderTree();
+-  void loadAllVolumeChapters(nextWork.id);
+   if (state.module === "editor" && preferredChapterId) await selectChapter(preferredChapterId);
+   else if (state.module === "editor" && canReadModule("editor")) showWelcome(true);
+   else if (!canReadModule(state.module)) showWelcome(true);
+@@ -9702,10 +10149,23 @@ async function selectWork(workId, preferredChapterId = null) {
+   return true;
+ }
+
+-async function loadVolumeChapters(volumeId) {
+-  if (!state.work || loadedVolumeChapterIds.has(volumeId)) return;
++async function loadVolumeChapters(volumeId, { more = false, complete = false } = {}) {
++  const volume = state.work?.volumes.find((item) => item.id === volumeId);
++  if (!volume || loadedVolumeChapterIds.has(volumeId)) return;
++  if (!complete && !more && volume.nextChapterPage) return;
++  if (more && !volume.nextChapterPage) return;
++  if (!volume.nextChapterPage && (volume.chapters.length === volume.chapterCount || volume.chapterCount === undefined)) {
++    loadedVolumeChapterIds.add(volumeId);
++    return;
++  }
+   const existingRequest = volumeChapterRequests.get(volumeId);
+-  if (existingRequest) return existingRequest;
++  if (existingRequest) {
++    await existingRequest;
++    if (complete && volume.nextChapterPage && state.work?.volumes.includes(volume)) {
++      await loadVolumeChapters(volumeId, { complete: true });
++    }
++    return;
++  }
+   const workId = state.work.id;
+   const generation = workScopedUiGeneration;
+   const directoryRevision = workDirectoryRevision;
+@@ -9713,13 +10173,25 @@ async function loadVolumeChapters(volumeId) {
+   renderTree([volumeId]);
+   const request = (async () => {
+     try {
+-      const chapters = await apiAllPages(`/api/volumes/${encodeURIComponent(volumeId)}/chapters`, 100);
++      const path = `/api/volumes/${encodeURIComponent(volumeId)}/chapters`;
++      const page = complete
++        ? { items: await api(path), nextPage: null }
++        : await apiPage(path, volume.nextChapterPage ?? 1, volumeChapterPageSize);
+       if (state.work?.id !== workId || generation !== workScopedUiGeneration || directoryRevision !== workDirectoryRevision) return;
+-      const volume = state.work.volumes.find((item) => item.id === volumeId);
+-      if (!volume) return;
+-      volume.chapters = chapters;
+-      volume.chapterCount = chapters.length;
+-      loadedVolumeChapterIds.add(volumeId);
++      if (!state.work.volumes.includes(volume)) return;
++      const entries = new Map(volume.chapters.map((chapter) => [chapter.id, chapter]));
++      for (const chapter of page.items) {
++        const previous = entries.get(chapter.id);
++        if (!previous || previous.versionNo <= chapter.versionNo) entries.set(chapter.id, chapter);
++      }
++      volume.nextChapterPage = page.nextPage;
++      volume.chapters = page.nextPage || more
++        ? [...entries.values()].sort((a, b) => a.sortOrder - b.sortOrder)
++        : page.items.map((chapter) => entries.get(chapter.id));
++      if (!page.nextPage) {
++        volume.chapterCount = volume.chapters.length;
++        loadedVolumeChapterIds.add(volumeId);
++      }
+     } catch (error) {
+       if (state.work?.id === workId && generation === workScopedUiGeneration && directoryRevision === workDirectoryRevision) {
+         toast(`加载分卷章节失败：${error.message}`, "error");
+@@ -9728,7 +10200,7 @@ async function loadVolumeChapters(volumeId) {
+       if (volumeChapterRequests.get(volumeId) === request) {
+         volumeChapterLoadingIds.delete(volumeId);
+         volumeChapterRequests.delete(volumeId);
+-        if (state.work?.id === workId && generation === workScopedUiGeneration && directoryRevision === workDirectoryRevision) renderTree([volumeId]);
++        if (state.work?.id === workId && generation === workScopedUiGeneration) renderTree([volumeId]);
+       }
+     }
+   })();
+@@ -9736,15 +10208,25 @@ async function loadVolumeChapters(volumeId) {
+   return request;
+ }
+
+-async function loadAllVolumeChapters(workId) {
+-  const generation = workScopedUiGeneration;
+-  const volumeIds = state.work?.id === workId ? state.work.volumes.map((volume) => volume.id) : [];
+-  for (let index = 0; index < volumeIds.length; index += readingVolumeDirectoryConcurrency) {
+-    const batch = volumeIds.slice(index, index + readingVolumeDirectoryConcurrency);
+-    await Promise.all(batch.map(async (volumeId) => {
+-      if (state.work?.id !== workId || generation !== workScopedUiGeneration) return;
+-      await loadVolumeChapters(volumeId);
+-    }));
++function hasCompleteDirectory() {
++  return state.work?.volumes.every((volume) => !volume.nextChapterPage && volume.chapters.length === (volume.chapterCount ?? volume.chapters.length));
++}
++
++let completeDirectoryRequest = null;
++async function ensureCompleteDirectory() {
++  if (!state.work) return false;
++  if (hasCompleteDirectory()) return true;
++  const work = state.work;
++  if (completeDirectoryRequest?.work === work) return completeDirectoryRequest.promise;
++  const promise = reloadWorkDirectory(work.id).then(Boolean).catch((error) => {
++    if (state.work === work) toast(error.message, "error");
++    return false;
++  });
++  completeDirectoryRequest = { work, promise };
++  try {
++    return await promise;
++  } finally {
++    if (completeDirectoryRequest?.promise === promise) completeDirectoryRequest = null;
+   }
+ }
+
 @@ -9789,6 +10232,7 @@ function renderTree(volumeIds = null) {
    if (!state.work) return;
    const count = state.work.volumes.reduce((total, volume) => total + Number(volume.chapterCount ?? volume.chapters?.length ?? 0), 0);
@@ -923,8 +1097,21 @@ index 0c8314b..5f3c925 100644
    $("#chapter-count").querySelector(".chapter-count-number").textContent = String(count);
    $("#reader-open-button").disabled = !canReadModule("editor") || count === 0;
    $("#novel-tree").classList.remove("empty-copy");
-@@ -9805,17 +10249,17 @@ function renderTree(volumeIds = null) {
-           ? '<p class="entity-history-empty">展开后加载章节。</p>'
+@@ -9819,28 +10302,33 @@ function renderTree(volumeIds = null) {
+   const markup = volumes.map((volume) => {
+     const collapsed = state.collapsedVolumeIds.has(volume.id);
+     const chapters = Array.isArray(volume.chapters) ? volume.chapters : [];
++    const loading = volumeChapterLoadingIds.has(volume.id);
+     const chapterContent = collapsed
+       ? ""
+-      : volumeChapterLoadingIds.has(volume.id)
+-        ? '<p class="entity-history-empty">正在加载章节……</p>'
+-        : !loadedVolumeChapterIds.has(volume.id)
+-          ? '<p class="entity-history-empty">展开后加载章节。</p>'
++      : !chapters.length && !volume.chapterCount
++        ? '<p class="entity-history-empty">本卷还没有章节。</p>'
++        : loading && !chapters.length
++          ? '<p class="entity-history-empty">正在加载章节……</p>'
            : chapters.length
              ? chapters.map((chapter) => `
 -        <button class="chapter-node ${state.chapter?.id === chapter.id ? "active" : ""}" type="button" data-chapter-id="${esc(chapter.id)}" draggable="false" title="点击打开章节${proseEditable ? "；拖动左侧手柄排序；Alt+方向键排序，Alt+Shift+方向键跨卷" : ""}">
@@ -933,7 +1120,12 @@ index 0c8314b..5f3c925 100644
 -          ${proseEditable ? '<span class="chapter-drag-handle" draggable="true" aria-hidden="true" title="拖动排序"><svg viewBox="0 0 12 18" focusable="false"><path d="M4 4h.01M8 4h.01M4 9h.01M8 9h.01M4 14h.01M8 14h.01"></path></svg></span>' : ""}
 +          ${directoryEditable ? '<span class="chapter-drag-handle" draggable="true" aria-hidden="true" title="拖动排序"><svg viewBox="0 0 12 18" focusable="false"><path d="M4 4h.01M8 4h.01M4 9h.01M8 9h.01M4 14h.01M8 14h.01"></path></svg></span>' : ""}
          </button>`).join("")
-             : '<p class="entity-history-empty">本卷还没有章节。</p>';
+-            : '<p class="entity-history-empty">本卷还没有章节。</p>';
++            : "";
++    const hasMore = volume.nextChapterPage || (volume.chapterCount > chapters.length && !loadedVolumeChapterIds.has(volume.id));
++    const pageButton = !collapsed && (loading ? chapters.length > 0 : hasMore)
++      ? `<button type="button" class="ghost-button" data-volume-more="${esc(volume.id)}" ${loading ? "disabled" : ""}>${loading ? "正在加载章节……" : volume.nextChapterPage ? "加载更多章节" : "加载章节"}</button>`
++      : "";
      return `
      <div class="volume-node ${collapsed ? "is-collapsed" : ""}" data-volume-id="${esc(volume.id)}">
        <div class="volume-title">
@@ -945,7 +1137,30 @@ index 0c8314b..5f3c925 100644
 +        ${directoryEditable ? `<button class="add-button chapter-add-button" type="button" data-new-chapter-volume="${esc(volume.id)}" aria-label="在“${esc(volume.title)}”中新建章节" title="在“${esc(volume.title)}”中新建章节">+</button>` : ""}
        </div>
        <div class="volume-chapters">
-       ${chapterContent}
+-      ${chapterContent}
++      ${chapterContent}${pageButton}
+       </div>
+     </div>`;
+   });
+@@ -9857,6 +10345,18 @@ function renderTree(volumeIds = null) {
+     roots.push(tree);
+   }
+   const renderedNodes = (selector) => roots.flatMap((root) => Array.from(root.querySelectorAll(selector)));
++  renderedNodes("[data-volume-more]").forEach((button) => {
++    button.addEventListener("click", async () => {
++      const id = button.dataset.volumeMore;
++      const volume = state.work.volumes.find((item) => item.id === id);
++      const previous = new Set(volume.chapters.map((chapter) => chapter.id));
++      await loadVolumeChapters(id, { more: Boolean(volume.nextChapterPage) });
++      if (!state.work?.volumes.includes(volume) || state.collapsedVolumeIds.has(id)) return;
++      const first = volume.chapters.find((chapter) => !previous.has(chapter.id));
++      const selector = first ? `[data-chapter-id="${CSS.escape(first.id)}"]` : `[data-volume-more="${CSS.escape(id)}"]`;
++      tree.querySelector(selector)?.focus();
++    });
++  });
+   renderedNodes("[data-volume-toggle]").forEach((button) => {
+     button.addEventListener("click", () => {
+       const volumeId = button.dataset.volumeToggle;
 @@ -9845,17 +10289,17 @@ function renderTree(volumeIds = null) {
        renderTree([volumeId]);
      });
@@ -979,12 +1194,23 @@ index 0c8314b..5f3c925 100644
            event.preventDefault();
            return;
          }
-@@ -9988,7 +10432,7 @@ function updateChapterBatchControls() {
+@@ -9953,6 +10453,8 @@ function renderTree(volumeIds = null) {
+         const after = button.classList.contains("drop-after");
+         button.classList.remove("is-drag-over", "drop-after");
+         if (!chapterId || !target || chapterId === button.dataset.chapterId) return;
++        await loadVolumeChapters(target.volume.id, { complete: true });
++        if (!state.work?.volumes.includes(target.volume) || !loadedVolumeChapterIds.has(target.volume.id)) return;
+         const targetChapters = target.volume.chapters.filter((chapter) => chapter.id !== chapterId);
+         const targetIndex = targetChapters.findIndex((chapter) => chapter.id === button.dataset.chapterId);
+         await moveChapterInTree(chapterId, target.volume.id, Math.max(0, targetIndex + (after ? 1 : 0)));
+@@ -10009,8 +10511,8 @@ function updateChapterBatchControls() {
+     : renumbering ? "重排所选章节" : "应用到所选章节";
  }
- 
- function openChapterBatchDialog() {
+
+-function openChapterBatchDialog() {
 -  if (!state.work || !canEditProse()) return;
-+  if (!state.work || !canEditProse() || desktopOfflineMode) return;
++async function openChapterBatchDialog() {
++  if (!state.work || !canEditProse() || desktopOfflineMode || !await ensureCompleteDirectory()) return;
    chapterBatchSelectedIds.clear();
    $("#chapter-batch-search").value = "";
    renderChapterBatchDialog();
@@ -996,6 +1222,35 @@ index 0c8314b..5f3c925 100644
    const location = findChapterLocation(chapterId);
    if (!location || chapterMovePending || !canEditProse()) return;
    const samePosition = location.volume.id === volumeId && location.chapterIndex === sortOrder;
+@@ -10116,7 +10619,7 @@ async function moveChapterInTree(chapterId, volumeId, sortOrder) {
+   const volumeIds = [...new Set([location.volume.id, volumeId])];
+   chapterMovePending = true;
+   try {
+-    await Promise.all(volumeIds.map((id) => loadVolumeChapters(id)));
++    await Promise.all(volumeIds.map((id) => loadVolumeChapters(id, { complete: true })));
+     if (state.work?.id !== workId || generation !== workScopedUiGeneration) return;
+     if (volumeIds.some((id) => !loadedVolumeChapterIds.has(id))) return;
+     const moved = await api(`/api/chapters/${encodeURIComponent(chapterId)}/move`, {
+@@ -10144,6 +10647,10 @@ async function moveChapterInTree(chapterId, volumeId, sortOrder) {
+ }
+
+ async function moveChapterByKeyboard(chapterId, direction, crossVolume) {
++  const source = findChapterLocation(chapterId)?.volume;
++  if (!source) return;
++  await loadVolumeChapters(source.id, { complete: true });
++  if (!state.work?.volumes.includes(source) || !loadedVolumeChapterIds.has(source.id)) return;
+   const location = findChapterLocation(chapterId);
+   if (!location || !state.work) return;
+   if (crossVolume) {
+@@ -10153,7 +10660,7 @@ async function moveChapterByKeyboard(chapterId, direction, crossVolume) {
+     return;
+   }
+   const targetIndex = location.chapterIndex + direction;
+-  if (targetIndex < 0 || targetIndex >= location.volume.chapters.length) return toast("已经是本卷首章或末章");
++  if (targetIndex < 0 || targetIndex >= (location.volume.chapterCount ?? location.volume.chapters.length)) return toast("已经是本卷首章或末章");
+   await moveChapterInTree(chapterId, location.volume.id, targetIndex);
+ }
+
 @@ -10157,6 +10602,7 @@ function openChapterTypeMenu(chapterId, clientX, clientY) {
      button.classList.toggle("active", button.dataset.chapterType === (chapter.chapterType || "正文"));
      button.setAttribute("aria-checked", String(button.classList.contains("active")));
@@ -1004,14 +1259,48 @@ index 0c8314b..5f3c925 100644
    menu.classList.remove("hidden");
    const rect = menu.getBoundingClientRect();
    menu.style.left = `${Math.max(8, Math.min(clientX, window.innerWidth - rect.width - 8))}px`;
-@@ -10164,6 +10610,7 @@ function openChapterTypeMenu(chapterId, clientX, clientY) {
+@@ -10186,10 +10694,9 @@ function openChapterTypeMenu(chapterId, clientX, clientY) {
  }
- 
+
  async function deleteChapter(chapterId) {
 +  if (desktopOfflineMode) return toast("离线时不能删除章节", "error");
    if (!state.work || !canEditProse()) return toast("当前权限不能删除正文", "error");
-   const chaptersBeforeDelete = state.work.volumes.flatMap((volume) => volume.chapters);
-   const chapterIndex = chaptersBeforeDelete.findIndex((chapter) => chapter.id === chapterId);
+-  const chaptersBeforeDelete = state.work.volumes.flatMap((volume) => volume.chapters);
+-  const chapterIndex = chaptersBeforeDelete.findIndex((chapter) => chapter.id === chapterId);
+-  const chapter = chaptersBeforeDelete[chapterIndex];
++  const chapter = directoryChapterEntry(chapterId);
+   if (!chapter) return toast("章节不存在或已被删除", "error");
+   const deletingCurrentChapter = state.chapter?.id === chapterId;
+   if (deletingCurrentChapter) cancelChapterAutoSave();
+@@ -10224,7 +10731,10 @@ async function deleteChapter(chapterId) {
+       lastSavedChapterSnapshot = null;
+       setSaveState("已删除");
+       const remainingChapters = state.work.volumes.flatMap((volume) => volume.chapters);
+-      const nextChapter = remainingChapters[Math.min(Math.max(chapterIndex, 0), remainingChapters.length - 1)];
++      const volumeIndex = state.work.volumes.findIndex((volume) => volume.id === chapter.volumeId);
++      const chapterIndex = state.work.volumes.slice(0, volumeIndex).reduce((total, volume) => total + volume.chapters.length, 0)
++        + (state.work.volumes[volumeIndex]?.chapters.filter((entry) => entry.sortOrder < chapter.sortOrder).length ?? 0);
++      const nextChapter = remainingChapters[Math.min(chapterIndex, remainingChapters.length - 1)];
+       if (nextChapter) await selectChapter(nextChapter.id);
+       else showWelcome(true);
+     } else {
+@@ -10552,6 +11062,7 @@ async function selectChapter(chapterId, { editMode = false } = {}) {
+   if (!chapterRequestStillCurrent(workId, selectionGeneration, selectionRequestId)) return false;
+   if (String(selectedChapter?.id ?? "") !== String(chapterId) || String(selectedChapter?.workId ?? "") !== String(workId)) return false;
+   presentChapter(selectedChapter, { editMode, contentReady: true, syncRoute: false });
++  void loadVolumeChapters(selectedChapter.volumeId);
+   syncChapterTreeSelection();
+   void loadChapterAnnotationCounts(state.chapter.id).catch(() => {
+     if (String(state.chapter?.id ?? "") === String(chapterId)) toast("正文评论数量读取失败，请稍后重试", "error");
+@@ -10959,7 +11470,7 @@ async function openReadingPreview({ chapterId = null, volumeId = null, restorePo
+   if (!state.work) return toast("请先打开一部作品", "error");
+   if (!canReadModule("editor")) return toast("当前账户没有正文读取权限", "error");
+   const workId = state.work.id;
+-  await loadAllVolumeChapters(workId);
++  if (!await ensureCompleteDirectory()) return false;
+   if (state.work?.id !== workId) return false;
+   readingSequence = buildReadingChapterSequence(state.work);
+   if (!readingSequence.length) {
 @@ -11030,7 +11477,7 @@ async function saveChapter() {
    const dismissSavingToast = persistentToast("正在保存中");
    try {
@@ -1056,6 +1345,18 @@ index 0c8314b..5f3c925 100644
    dismissDeleteToasts();
    state.module = module;
    if (module !== "editor") {
+@@ -11140,7 +11665,10 @@ async function showModule(module) {
+   if (module === "editor") {
+     if (state.chapter) await selectChapter(state.chapter.id);
+     else {
+-      const first = state.work.volumes.flatMap((volume) => volume.chapters)[0];
++      const volume = state.work.volumes.find((item) => (item.chapterCount ?? item.chapters.length) > 0);
++      if (volume) await loadVolumeChapters(volume.id);
++      if (navigationToken !== pageNavigationToken || !state.work) return;
++      const first = volume?.chapters[0];
+       if (first) await selectChapter(first.id);
+       else showWelcome(true);
+     }
 @@ -11136,6 +11597,8 @@ async function showModule(module) {
    $("#module-header-actions").querySelectorAll("[data-module-header-action]").forEach((action) => action.remove());
    $("#module-create-button").textContent = meta[3];
@@ -1344,6 +1645,14 @@ index 0c8314b..5f3c925 100644
      input: (markdown) => {
        normalizeVditorAttachmentImages(editor);
        updateVditorWordCount(editor, markdown);
+@@ -18278,6 +18861,7 @@ async function showCharacterHistory() {
+ }
+
+ async function openCharacterEditor(item = null, { readOnly = false } = {}) {
++  if (!await ensureCompleteDirectory()) return;
+   entityEditorReadOnly = readOnly;
+   [state.races, state.organizations] = await Promise.all([
+     canReadModule("races") ? api(`/api/works/${state.work.id}/races`) : Promise.resolve([]),
 @@ -18397,7 +18913,7 @@ async function openCharacterEditor(item = null, { readOnly = false } = {}) {
          renderCharacterMarkdownSections();
          renderAiRoleplayCharacterSelect();
@@ -1353,6 +1662,24 @@ index 0c8314b..5f3c925 100644
            ? `人物档案已创建为 v${saved.versionNo}`
            : saved.versionNo === previousVersion
              ? `人物档案没有变更，当前为 v${saved.versionNo}`
+@@ -18787,7 +19371,8 @@ function readForeshadowOccurrences(item) {
+   });
+ }
+
+-function openForeshadowDialog(item) {
++async function openForeshadowDialog(item) {
++  if (!await ensureCompleteDirectory()) return;
+   const chapters = state.work.volumes.flatMap((volume) => volume.chapters.map((chapter) => [chapter.id, `${volume.title} / ${chapter.title}`]));
+   if (!chapters.length) return toast("请先创建章节", "error");
+   const options = [["", "暂不关联"], ...chapters];
+@@ -18856,6 +19441,7 @@ function openReviewDialog() {
+ }
+
+ async function openTaskDialog() {
++  if (!await ensureCompleteDirectory()) return;
+   const chapterOptions = state.work.volumes.flatMap((volume) => volume.chapters.map((chapter) => ({
+     id: String(chapter.id),
+     title: String(chapter.title),
 @@ -18844,13 +19360,15 @@ async function openTaskDialog() {
    let relationshipCharacters = [];
    let taskModels = [];
@@ -2351,7 +2678,7 @@ index 17e3c12..b0b4ab9 100644
 +    </section>
      <div id="auth-loading" class="auth-loading" role="status" aria-label="正在载入工作台"></div>
 -    <script type="module" src="/app.js?v=20260816-extended-thinking-effort-v1&feature=ai-history-rename-v1&feature=ai-tool-call-copy-feedback-v2&feature=ai-send-control-v2&feature=analysis-task-queue-refresh-v1&feature=character-gender-v1&feature=character-filter-state-v1&feature=relationship-canvas-scale-v1&feature=relationship-table-scroll-v1&feature=ai-session-id-copy-v2&feature=galaxy-motion-mode-v3&feature=galaxy-edge-label-threshold-v1&feature=calculate-time-tool-v2&feature=analysis-task-expired-toast-v1&feature=global-replace-volume-v1&feature=chapter-search-replace-v1&feature=chapter-save-toast-v1&feature=character-relationship-delete-v1&feature=character-relationship-group-v1&feature=analysis-task-stability-delay-v1&feature=ai-assistant-workspace-v2&feature=volume-detail-icon-v1&feature=volume-story-order-v1&feature=reader-manual-chapter-navigation-v1&feature=ai-message-reference-badges-v1&feature=ai-roleplay-message-reference-v1&feature=ai-message-actions-v1&feature=assistant-responsive-navigation-v3&feature=annotation-permissions-v1&feature=annotation-line-counts-v1&feature=ai-relationship-roleplay-v1&feature=ai-roleplay-user-character-visibility-v1&feature=ai-roleplay-story-recall-v1&feature=ai-model-picker-v1&feature=ai-fork-model-unlock-v1&feature=context-percent-format-v1&feature=annotation-precise-locate-v1&feature=markdown-word-count-stable-v1&feature=ai-stream-character-count-stable-v2&feature=ai-process-empty-intermediate-v1&feature=ai-feed-scroll-follow-v3&feature=ai-message-retry-v1&feature=ai-stream-idle-timeout-v2&feature=ai-config-delete-v1&feature=ai-provider-protocol-options-v1&feature=ai-provider-thinking-type-v1&feature=ai-chat-image-attachments-v8&feature=ai-message-image-preview-v1&feature=ai-thinking-scroll-v2&feature=ai-image-conversation-model-lock-v1&feature=toast-click-dismiss-v2&feature=system-restart-dialog-delay-v1&feature=character-avatar-v6&feature=character-death-position-v1&feature=admin-ai-conversations-v1&feature=ai-usage-pricing-v1&feature=ai-usage-pricing-badge-v2&feature=ai-usage-pricing-label-v1&feature=ai-usage-token-breakdown-v1&feature=ai-usage-pricing-cache-v2&feature=ai-usage-pricing-manual-refresh-v1&feature=ai-monthly-token-quota-v1&feature=ai-provider-token-quota-v1&feature=ai-token-quota-positive-v6&feature=ai-model-thinking-label-v1&feature=ai-model-picker-focus-v1&feature=ai-provider-model-import-v1&feature=ai-assistant-brain-icon-v1&feature=ai-token-usage-details-v1&feature=ai-token-usage-details-centered-v1&feature=ai-token-usage-raw-input-v1&feature=ai-stream-connection-seconds-v1&feature=phone-client-entry-v1&feature=ai-usage-pricing-cache-v1&feature=ai-model-thinking-label-v3&feature=ai-roleplay-speaker-label-v1&feature=toast-modal-host-v1&feature=api-key-copy-existing-v1&feature=character-favorite-v1&feature=record-favorites-v1&feature=ai-token-usage-estimated-price-v1&feature=entity-detail-favorites-v1&feature=entity-pin-v1&feature=entity-pin-icon-v1&feature=roleplay-favorite-label-v1&feature=ai-roleplay-knowledge-tools-v1&feature=character-persona-summary-v1&feature=ai-roleplay-scene-turn-v2&feature=admin-account-identity-v2&feature=ai-provider-analysis-timeout-v1&feature=task-detail-failure-orange-v1&feature=book-import-progress-v1&feature=presence-multiple-users-v1&feature=ai-context-input-output-v1&feature=editor-blank-lines-preserved-v1&feature=reader-first-frame-v1&feature=vditor-lazy-load-v1&feature=ui-module-preload-v1&feature=reader-initial-prefetch-v1&feature=editor-preview-toggle-v2&feature=vditor-fullscreen-disabled-v1&feature=chapter-auto-indent-v1&feature=chapter-centered-scroll-v1&feature=work-editor-preferences-v1&feature=ai-context-output-usage-v1&feature=ai-context-meter-ring-only-v1&feature=ai-context-cache-hit-v1&feature=ai-roleplay-memory-v4&feature=ai-roleplay-memory-v5&feature=roleplay-memory-header-actions-v1&feature=roleplay-memory-header-toolbar-v1&feature=roleplay-memory-action-icons-v1&feature=roleplay-memory-action-colors-v1&feature=annotation-line-anchor-v1&feature=stable-line-ids-v1&feature=live-annotation-anchors-v1&feature=chapter-comment-filters-v1&feature=ai-write-tools-v3&feature=ai-question-option-supplement-v1&feature=ai-question-selection-highlight-v1&feature=ai-question-continuation-ui-v3&feature=ai-background-stream-v1&feature=ai-question-tool-result-v1&feature=ai-question-tool-summary-v1&feature=ai-question-submit-guidance-v1&feature=ai-question-batch-v1&feature=ai-question-answer-limit-v1&feature=semantic-search-v6&feature=chapter-title-renumber-v1&feature=ai-writing-skills-v3&feature=ai-cancel-preserve-process-v2&feature=remote-mcp-v1&feature=character-alias-chips-v2&feature=character-title-input-v1&feature=character-detail-value-wrap-v2&feature=chapter-batch-editor-refresh-v1&feature=ai-usage-stat-display-v1&feature=ai-usage-year-v1&feature=semantic-search-rag-label-v1&feature=ai-skill-slash-menu-v1&feature=ai-roleplay-scene-bubble-v1&feature=ai-roleplay-scene-collapse-v1&feature=markdown-adjacent-blockquotes-v1&feature=chapter-save-shortcut-v2&feature=ai-message-citation-popover-v1&feature=line-citation-menu-separator-v1&feature=global-im-v106&feature=im-sidebar-compact-v1&feature=ai-fork-progress-toast-v1&feature=im-settings-gear-v1&feature=compact-sidebar-directory-v2&feature=chapter-word-count-consistency-v1&feature=ai-all-message-references-v2&feature=ai-question-render-recovery-v3&feature=setting-category-preservation-v1&feature=toast-stack-v1&feature=toast-stack-label-v2&feature=agent-tool-limits-300-v1&feature=server-dev-logo-v1&feature=chapter-directory-ai-reference-v3&feature=ai-error-origin-v1&feature=ai-stream-render-performance-v2&feature=ai-attachment-disabled-v1&feature=ai-prose-acceptance-removed-v1&feature=ai-inline-message-references-v1&feature=ai-write-plan-status-sync-v1&feature=writing-goal-module-navigation-v2&feature=chapter-line-scroll-bind-v1&feature=invite-registration-v1&feature=ai-send-mode-v2&feature=character-attributes-prune-v1&feature=annotation-note-limit-v1&feature=chapter-directory-performance-v2&feature=chapter-directory-click-priority-v1&feature=chapter-switch-skeleton-v1&feature=mobile-offline-runtime-v6&feature=ai-title-first-turn-v1&feature=ai-title-xml-v1&feature=ai-optimistic-send-v1&feature=chapter-auto-title-menu-v1&feature=chapter-insert-menu-v1&feature=captcha-retry-same-image-v1&feature=relationship-index-dialog-poll-v1&feature=draft-editor-transition-v2&feature=vditor-submit-sync-v1&feature=page-location-v1&feature=chapter-create-enter-noop-v1&feature=global-search-entry-ctrl-e-v1"></script>
-+    <script type="module" src="/app.js?v=20260816-extended-thinking-effort-v1&feature=ai-history-rename-v1&feature=ai-tool-call-copy-feedback-v2&feature=ai-send-control-v2&feature=analysis-task-queue-refresh-v1&feature=character-gender-v1&feature=character-filter-state-v1&feature=relationship-canvas-scale-v1&feature=relationship-table-scroll-v1&feature=ai-session-id-copy-v2&feature=galaxy-motion-mode-v3&feature=galaxy-edge-label-threshold-v1&feature=calculate-time-tool-v2&feature=analysis-task-expired-toast-v1&feature=global-replace-volume-v1&feature=chapter-search-replace-v1&feature=chapter-save-toast-v1&feature=character-relationship-delete-v1&feature=character-relationship-group-v1&feature=analysis-task-stability-delay-v1&feature=ai-assistant-workspace-v2&feature=volume-detail-icon-v1&feature=volume-story-order-v1&feature=reader-manual-chapter-navigation-v1&feature=ai-message-reference-badges-v1&feature=ai-roleplay-message-reference-v1&feature=ai-message-actions-v1&feature=assistant-responsive-navigation-v3&feature=annotation-permissions-v1&feature=annotation-line-counts-v1&feature=ai-relationship-roleplay-v1&feature=ai-roleplay-user-character-visibility-v1&feature=ai-roleplay-story-recall-v1&feature=ai-model-picker-v1&feature=ai-fork-model-unlock-v1&feature=context-percent-format-v1&feature=annotation-precise-locate-v1&feature=markdown-word-count-stable-v1&feature=ai-stream-character-count-stable-v2&feature=ai-process-empty-intermediate-v1&feature=ai-feed-scroll-follow-v3&feature=ai-message-retry-v1&feature=ai-stream-idle-timeout-v2&feature=ai-config-delete-v1&feature=ai-provider-protocol-options-v1&feature=ai-provider-thinking-type-v1&feature=ai-chat-image-attachments-v8&feature=ai-message-image-preview-v1&feature=ai-thinking-scroll-v2&feature=ai-image-conversation-model-lock-v1&feature=toast-click-dismiss-v2&feature=system-restart-dialog-delay-v1&feature=character-avatar-v6&feature=character-death-position-v1&feature=admin-ai-conversations-v1&feature=ai-usage-pricing-v1&feature=ai-usage-pricing-badge-v2&feature=ai-usage-pricing-label-v1&feature=ai-usage-token-breakdown-v1&feature=ai-usage-pricing-cache-v2&feature=ai-usage-pricing-manual-refresh-v1&feature=ai-monthly-token-quota-v1&feature=ai-provider-token-quota-v1&feature=ai-token-quota-positive-v6&feature=ai-model-thinking-label-v1&feature=ai-model-picker-focus-v1&feature=ai-provider-model-import-v1&feature=ai-assistant-brain-icon-v1&feature=ai-token-usage-details-v1&feature=ai-token-usage-details-centered-v1&feature=ai-token-usage-raw-input-v1&feature=ai-stream-connection-seconds-v1&feature=phone-client-entry-v1&feature=ai-usage-pricing-cache-v1&feature=ai-model-thinking-label-v3&feature=ai-roleplay-speaker-label-v1&feature=toast-modal-host-v1&feature=api-key-copy-existing-v1&feature=character-favorite-v1&feature=record-favorites-v1&feature=ai-token-usage-estimated-price-v1&feature=entity-detail-favorites-v1&feature=entity-pin-v1&feature=entity-pin-icon-v1&feature=roleplay-favorite-label-v1&feature=ai-roleplay-knowledge-tools-v1&feature=character-persona-summary-v1&feature=ai-roleplay-scene-turn-v2&feature=admin-account-identity-v2&feature=ai-provider-analysis-timeout-v1&feature=task-detail-failure-orange-v1&feature=book-import-progress-v1&feature=presence-multiple-users-v1&feature=ai-context-input-output-v1&feature=editor-blank-lines-preserved-v1&feature=reader-first-frame-v1&feature=vditor-lazy-load-v1&feature=ui-module-preload-v1&feature=reader-initial-prefetch-v1&feature=editor-preview-toggle-v2&feature=vditor-fullscreen-disabled-v1&feature=chapter-auto-indent-v1&feature=chapter-centered-scroll-v1&feature=work-editor-preferences-v1&feature=ai-context-output-usage-v1&feature=ai-context-meter-ring-only-v1&feature=ai-context-cache-hit-v1&feature=ai-roleplay-memory-v4&feature=ai-roleplay-memory-v5&feature=roleplay-memory-header-actions-v1&feature=roleplay-memory-header-toolbar-v1&feature=roleplay-memory-action-icons-v1&feature=roleplay-memory-action-colors-v1&feature=annotation-line-anchor-v1&feature=stable-line-ids-v1&feature=live-annotation-anchors-v1&feature=chapter-comment-filters-v1&feature=ai-write-tools-v3&feature=ai-question-option-supplement-v1&feature=ai-question-selection-highlight-v1&feature=ai-question-continuation-ui-v3&feature=ai-background-stream-v1&feature=ai-question-tool-result-v1&feature=ai-question-tool-summary-v1&feature=ai-question-submit-guidance-v1&feature=ai-question-batch-v1&feature=ai-question-answer-limit-v1&feature=semantic-search-v6&feature=chapter-title-renumber-v1&feature=ai-writing-skills-v3&feature=ai-cancel-preserve-process-v2&feature=remote-mcp-v1&feature=character-alias-chips-v2&feature=character-title-input-v1&feature=character-detail-value-wrap-v2&feature=chapter-batch-editor-refresh-v1&feature=ai-usage-stat-display-v1&feature=ai-usage-year-v1&feature=semantic-search-rag-label-v1&feature=ai-skill-slash-menu-v1&feature=ai-roleplay-scene-bubble-v1&feature=ai-roleplay-scene-collapse-v1&feature=markdown-adjacent-blockquotes-v1&feature=chapter-save-shortcut-v2&feature=ai-message-citation-popover-v1&feature=line-citation-menu-separator-v1&feature=global-im-v106&feature=im-sidebar-compact-v1&feature=ai-fork-progress-toast-v1&feature=im-settings-gear-v1&feature=compact-sidebar-directory-v2&feature=chapter-word-count-consistency-v1&feature=ai-all-message-references-v2&feature=ai-question-render-recovery-v3&feature=setting-category-preservation-v1&feature=toast-stack-v1&feature=toast-stack-label-v2&feature=agent-tool-limits-300-v1&feature=server-dev-logo-v1&feature=chapter-directory-ai-reference-v3&feature=ai-error-origin-v1&feature=ai-stream-render-performance-v2&feature=ai-attachment-disabled-v1&feature=ai-prose-acceptance-removed-v1&feature=ai-inline-message-references-v1&feature=ai-write-plan-status-sync-v1&feature=writing-goal-module-navigation-v2&feature=chapter-line-scroll-bind-v1&feature=invite-registration-v1&feature=ai-send-mode-v2&feature=character-attributes-prune-v1&feature=annotation-note-limit-v1&feature=chapter-directory-performance-v2&feature=chapter-directory-click-priority-v1&feature=chapter-switch-skeleton-v1&feature=mobile-offline-runtime-v6&feature=ai-title-first-turn-v1&feature=ai-title-xml-v1&feature=ai-optimistic-send-v1&feature=chapter-auto-title-menu-v1&feature=chapter-insert-menu-v1&feature=captcha-retry-same-image-v1&feature=relationship-index-dialog-poll-v1&feature=draft-editor-transition-v2&feature=vditor-submit-sync-v1&feature=desktop-same-workspace-v1&feature=desktop-sync-fetch-brand-v1&feature=desktop-offline-worker-ready-v1&feature=desktop-local-ai-shared-ui-v1&feature=desktop-local-ai-workspace-v1&feature=desktop-local-ai-offline-v1&feature=desktop-rescue-export-v1&feature=desktop-profile-removal-guard-v1&feature=desktop-initial-offline-download-v2&feature=desktop-local-model-badge-only-v1&feature=desktop-sync-status-v1&feature=desktop-provider-stream-v1&feature=desktop-sync-icon-only-v1&feature=desktop-route-ready-cover-v1&feature=desktop-quit-confirmation-v1&feature=desktop-offline-agent-v1&feature=desktop-offline-chat-stream-v1&feature=page-location-v1&feature=chapter-create-enter-noop-v1&feature=desktop-character-offline-save-v1&feature=desktop-global-search-menu-v1&feature=desktop-offline-global-search-v1&feature=global-search-entry-ctrl-e-v1"></script>
++    <script type="module" src="/app.js?v=20260816-extended-thinking-effort-v1&feature=ai-history-rename-v1&feature=ai-tool-call-copy-feedback-v2&feature=ai-send-control-v2&feature=analysis-task-queue-refresh-v1&feature=character-gender-v1&feature=character-filter-state-v1&feature=relationship-canvas-scale-v1&feature=relationship-table-scroll-v1&feature=ai-session-id-copy-v2&feature=galaxy-motion-mode-v3&feature=galaxy-edge-label-threshold-v1&feature=calculate-time-tool-v2&feature=analysis-task-expired-toast-v1&feature=global-replace-volume-v1&feature=chapter-search-replace-v1&feature=chapter-save-toast-v1&feature=character-relationship-delete-v1&feature=character-relationship-group-v1&feature=analysis-task-stability-delay-v1&feature=ai-assistant-workspace-v2&feature=volume-detail-icon-v1&feature=volume-story-order-v1&feature=reader-manual-chapter-navigation-v1&feature=ai-message-reference-badges-v1&feature=ai-roleplay-message-reference-v1&feature=ai-message-actions-v1&feature=assistant-responsive-navigation-v3&feature=annotation-permissions-v1&feature=annotation-line-counts-v1&feature=ai-relationship-roleplay-v1&feature=ai-roleplay-user-character-visibility-v1&feature=ai-roleplay-story-recall-v1&feature=ai-model-picker-v1&feature=ai-fork-model-unlock-v1&feature=context-percent-format-v1&feature=annotation-precise-locate-v1&feature=markdown-word-count-stable-v1&feature=ai-stream-character-count-stable-v2&feature=ai-process-empty-intermediate-v1&feature=ai-feed-scroll-follow-v3&feature=ai-message-retry-v1&feature=ai-stream-idle-timeout-v2&feature=ai-config-delete-v1&feature=ai-provider-protocol-options-v1&feature=ai-provider-thinking-type-v1&feature=ai-chat-image-attachments-v8&feature=ai-message-image-preview-v1&feature=ai-thinking-scroll-v2&feature=ai-image-conversation-model-lock-v1&feature=toast-click-dismiss-v2&feature=system-restart-dialog-delay-v1&feature=character-avatar-v6&feature=character-death-position-v1&feature=admin-ai-conversations-v1&feature=ai-usage-pricing-v1&feature=ai-usage-pricing-badge-v2&feature=ai-usage-pricing-label-v1&feature=ai-usage-token-breakdown-v1&feature=ai-usage-pricing-cache-v2&feature=ai-usage-pricing-manual-refresh-v1&feature=ai-monthly-token-quota-v1&feature=ai-provider-token-quota-v1&feature=ai-token-quota-positive-v6&feature=ai-model-thinking-label-v1&feature=ai-model-picker-focus-v1&feature=ai-provider-model-import-v1&feature=ai-assistant-brain-icon-v1&feature=ai-token-usage-details-v1&feature=ai-token-usage-details-centered-v1&feature=ai-token-usage-raw-input-v1&feature=ai-stream-connection-seconds-v1&feature=phone-client-entry-v1&feature=ai-usage-pricing-cache-v1&feature=ai-model-thinking-label-v3&feature=ai-roleplay-speaker-label-v1&feature=toast-modal-host-v1&feature=api-key-copy-existing-v1&feature=character-favorite-v1&feature=record-favorites-v1&feature=ai-token-usage-estimated-price-v1&feature=entity-detail-favorites-v1&feature=entity-pin-v1&feature=entity-pin-icon-v1&feature=roleplay-favorite-label-v1&feature=ai-roleplay-knowledge-tools-v1&feature=character-persona-summary-v1&feature=ai-roleplay-scene-turn-v2&feature=admin-account-identity-v2&feature=ai-provider-analysis-timeout-v1&feature=task-detail-failure-orange-v1&feature=book-import-progress-v1&feature=presence-multiple-users-v1&feature=ai-context-input-output-v1&feature=editor-blank-lines-preserved-v1&feature=reader-first-frame-v1&feature=vditor-lazy-load-v1&feature=ui-module-preload-v1&feature=reader-initial-prefetch-v1&feature=editor-preview-toggle-v2&feature=vditor-fullscreen-disabled-v1&feature=chapter-auto-indent-v1&feature=chapter-centered-scroll-v1&feature=work-editor-preferences-v1&feature=ai-context-output-usage-v1&feature=ai-context-meter-ring-only-v1&feature=ai-context-cache-hit-v1&feature=ai-roleplay-memory-v4&feature=ai-roleplay-memory-v5&feature=roleplay-memory-header-actions-v1&feature=roleplay-memory-header-toolbar-v1&feature=roleplay-memory-action-icons-v1&feature=roleplay-memory-action-colors-v1&feature=annotation-line-anchor-v1&feature=stable-line-ids-v1&feature=live-annotation-anchors-v1&feature=chapter-comment-filters-v1&feature=ai-write-tools-v3&feature=ai-question-option-supplement-v1&feature=ai-question-selection-highlight-v1&feature=ai-question-continuation-ui-v3&feature=ai-background-stream-v1&feature=ai-question-tool-result-v1&feature=ai-question-tool-summary-v1&feature=ai-question-submit-guidance-v1&feature=ai-question-batch-v1&feature=ai-question-answer-limit-v1&feature=semantic-search-v6&feature=chapter-title-renumber-v1&feature=ai-writing-skills-v3&feature=ai-cancel-preserve-process-v2&feature=remote-mcp-v1&feature=character-alias-chips-v2&feature=character-title-input-v1&feature=character-detail-value-wrap-v2&feature=chapter-batch-editor-refresh-v1&feature=ai-usage-stat-display-v1&feature=ai-usage-year-v1&feature=semantic-search-rag-label-v1&feature=ai-skill-slash-menu-v1&feature=ai-roleplay-scene-bubble-v1&feature=ai-roleplay-scene-collapse-v1&feature=markdown-adjacent-blockquotes-v1&feature=chapter-save-shortcut-v2&feature=ai-message-citation-popover-v1&feature=line-citation-menu-separator-v1&feature=global-im-v106&feature=im-sidebar-compact-v1&feature=ai-fork-progress-toast-v1&feature=im-settings-gear-v1&feature=compact-sidebar-directory-v2&feature=chapter-word-count-consistency-v1&feature=ai-all-message-references-v2&feature=ai-question-render-recovery-v3&feature=setting-category-preservation-v1&feature=toast-stack-v1&feature=toast-stack-label-v2&feature=agent-tool-limits-300-v1&feature=server-dev-logo-v1&feature=chapter-directory-ai-reference-v3&feature=ai-error-origin-v1&feature=ai-stream-render-performance-v2&feature=ai-attachment-disabled-v1&feature=ai-prose-acceptance-removed-v1&feature=ai-inline-message-references-v1&feature=ai-write-plan-status-sync-v1&feature=writing-goal-module-navigation-v2&feature=chapter-line-scroll-bind-v1&feature=invite-registration-v1&feature=ai-send-mode-v2&feature=character-attributes-prune-v1&feature=annotation-note-limit-v1&feature=chapter-directory-performance-v2&feature=chapter-directory-click-priority-v1&feature=chapter-switch-skeleton-v1&feature=mobile-offline-runtime-v6&feature=ai-title-first-turn-v1&feature=ai-title-xml-v1&feature=ai-optimistic-send-v1&feature=chapter-auto-title-menu-v1&feature=chapter-insert-menu-v1&feature=captcha-retry-same-image-v1&feature=relationship-index-dialog-poll-v1&feature=draft-editor-transition-v2&feature=vditor-submit-sync-v1&feature=desktop-same-workspace-v1&feature=desktop-sync-fetch-brand-v1&feature=desktop-offline-worker-ready-v1&feature=desktop-local-ai-shared-ui-v1&feature=desktop-local-ai-workspace-v1&feature=desktop-local-ai-offline-v1&feature=desktop-rescue-export-v1&feature=desktop-profile-removal-guard-v1&feature=desktop-initial-offline-download-v2&feature=desktop-local-model-badge-only-v1&feature=desktop-sync-status-v1&feature=desktop-provider-stream-v1&feature=desktop-sync-icon-only-v1&feature=desktop-route-ready-cover-v1&feature=desktop-quit-confirmation-v1&feature=desktop-offline-agent-v1&feature=desktop-offline-chat-stream-v1&feature=page-location-v1&feature=chapter-create-enter-noop-v1&feature=desktop-character-offline-save-v1&feature=desktop-global-search-menu-v1&feature=desktop-offline-global-search-v1&feature=global-search-entry-ctrl-e-v1&feature=desktop-directory-pages-v1"></script>
    </body>
  </html>
 diff --git a/public/styles.css b/public/styles.css

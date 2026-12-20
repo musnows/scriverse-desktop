@@ -3,6 +3,18 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 
 describe("Desktop Web runtime overlay", () => {
+  it("仅在分卷展开或用户请求下一页时加载目录", () => {
+    const code = readFileSync(join(process.cwd(), "dist/public/app.js"), "utf8");
+    const selectWork = code.slice(code.indexOf("async function selectWork("), code.indexOf("async function loadVolumeChapters("));
+    const loadVolume = code.slice(code.indexOf("async function loadVolumeChapters("), code.indexOf("function hasCompleteDirectory("));
+    expect(selectWork).toContain("?directory=volumes");
+    expect(selectWork).not.toContain("loadAllVolumeChapters");
+    expect(loadVolume).not.toContain("apiAllPages");
+    expect(loadVolume).toContain("apiPage(path, volume.nextChapterPage ?? 1, volumeChapterPageSize)");
+    expect(code).toContain("data-volume-more");
+    expect(readFileSync(join(process.cwd(), "dist/public/index.html"), "utf8")).toContain("desktop-directory-pages-v1");
+  });
+
   it("keeps Desktop Web modules outside the Scriverse runtime source", () => {
     const prepareSource = readFileSync(join(process.cwd(), "scripts/prepare-runtime.mjs"), "utf8");
     const overlayPatch = readFileSync(join(process.cwd(), "runtime-overlay/web.patch"), "utf8");

@@ -95,6 +95,7 @@ export function resolveWorkspaceShellAsset(requestUrl: string, profileId: string
 function remoteRequestHeaders(request: Request, profile: RemoteWorkspaceProfile): Headers {
   const headers = new Headers(request.headers);
   for (const name of [
+    "accept-encoding",
     "authorization",
     "connection",
     "content-length",
@@ -156,6 +157,11 @@ async function proxyRemoteApi(
     const headers = new Headers(response.headers);
     headers.delete("set-cookie");
     headers.delete("set-cookie2");
+    // Chromium 已解压响应体，不能将原始压缩长度和编码交给应用协议再次处理。
+    if (response.body && /^(gzip|br|deflate|zstd)$/i.test(headers.get("content-encoding") ?? "")) {
+      headers.delete("content-encoding");
+      headers.delete("content-length");
+    }
     return new Response(response.body, {
       status: response.status,
       statusText: response.statusText,
